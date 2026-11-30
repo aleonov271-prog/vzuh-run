@@ -52,6 +52,11 @@ Work/php-download/
 .tmp-selfcheck/
 # стенд регрессии публикации (создаётся тестом, не контент)
 Work/test-publish/
+# комплекты для заливки на хостинг (артефакты, не код репозитория)
+Work/deploy-*/
+Work/deploy-*.zip
+Work/hotfix-*/
+Work/hotfix-*.zip
 # выход python-зеркала генератора (пример плана — не контент сайта)
 Work/plan_generator/output/
 # восстановление на хостинге: внутренние детали инфраструктуры

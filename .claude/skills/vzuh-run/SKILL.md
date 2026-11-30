@@ -1,4 +1,4 @@
----
+﻿---
 name: vzuh-run
 description: Помощь по сайту бегового клуба «ВЖУХ» (vzuh.run, репозиторий aleonov271-prog/vzuh-run) — структура, правки страниц/расписания/базы знаний/генератора планов, README, проверка ошибок, деплой на Beget и синхронизация с GitHub. Использовать для любых задач по файлам этой папки.
 ---
@@ -18,7 +18,7 @@ editor.html / kb-editor.html            — редакторы расписан�
 publish.php / kb.php / reviews.php      — PHP-приёмники публикации (пароли из secrets.php)
 ai-plan/plan.php                        — генератор планов (весь конвейер в одном файле)
 ai-plan/index.html                      — форма анкеты → план (xlsx)
-ai-plan/data/ out/ model-log.txt diag.php  — runtime: НЕ в git, НЕ заливать в вебрут
+ai-plan/data/ out/ model-log.php diag.php  — runtime: НЕ в git, НЕ заливать в вебрут
 data/schedule.js, data/knowledge.js     — контент (публичный, в git есть)
 data/reviews.js, data/_backups/         — персональные данные — НЕ в git
 tools/                                  — python: build_knowledge.py, generate_kb_pages.py,
@@ -46,6 +46,7 @@ GigaChat, флаг его base64-формы, пароль модели Pro, па
   grep-шаблоны. Для проверки перед push писать шаблон без литералов
   (например, искать base64-префикс ключа из secrets.php программно, читая
   значение из файла, а не из текста скилла/скрипта).
+- `.htaccess` на Beget НЕ закрывает статику: её отдаёт nginx, обходя Apache. Служебные файлы (бэкапы в `data/_backups/`, журнал `ai-plan/data/model-log.php`) защищены только расширением `.php` + заголовком `<?php exit; ?>` в первой строке — при правках эту схему не ломать.
 - `ai-plan/Gigachat_API/`, `data/reviews.js`, diag-файлы — никогда не в git
   и не на прод.
 - Ключ GigaChat подлежал перевыпуску; если пользователь скажет «ключ
@@ -85,7 +86,7 @@ KM SYNC, CMT MIN, WEEK FIX, INT FIX, THR FIX. Прогрессивные пра�
    через regex `<c r="...">...`, inline strings `<is><t>`) — несколько
    случаев до/после правки.
 3. Финальная проверка жизни: пользователь генерит тестовый план на
-   хостинге, смотреть `ai-plan/model-log.txt` — там метки слоёв
+   хостинге, смотреть `ai-plan/data/model-log.php` — там метки слоёв
    (CMT MIN, CHUNK FAIL, 429-фолбек Pro→Lite и т.д.).
 
 ### README
@@ -98,7 +99,7 @@ KM SYNC, CMT MIN, WEEK FIX, INT FIX, THR FIX. Прогрессивные пра�
 - Статика: `python tools/devserver.py`, смотреть в браузере.
 - Логи хостинга: `Logs/` (формат Beget: сайт IP [дата] "запрос" код размер);
   смотреть 4xx/5xx по PHP-файлам.
-- Генерация: `ai-plan/model-log.txt` (429 → фолбек, CHUNK FAIL → частичный
+- Генерация: `ai-plan/data/model-log.php` (429 → фолбек, CHUNK FAIL → частичный
   ответ модели).
 - PHP-синтаксис: только python-чекер скобок.
 
@@ -106,7 +107,7 @@ KM SYNC, CMT MIN, WEEK FIX, INT FIX, THR FIX. Прогрессивные пра�
 
 Хостинг зеркалит корень папки. Заливать: HTML/CSS/JS, kb/, PHP-файлы —
 ТОЛЬКО с актуальным `secrets.php`. Не заливать: Gigachat_API/, ai-plan/data/
-(runtime на хостинге свой), out/, model-log.txt, diag.php/delete-diag.php,
+(runtime на хостинге свой), out/, model-log.php, diag.php/delete-diag.php,
 Logs/, xlsx, локальные .md-инструкции. После деплоя проверить в браузере
 главную + публикацию + генерацию плана; временно залитые diag-файлы удалить.
 
