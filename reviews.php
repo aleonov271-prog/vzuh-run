@@ -175,14 +175,44 @@ if (strlen($configScript) > MAX_FILE_BYTES) {
   }
 }
 
+/* --- Резервные копии: .php с «глушилкой» в начале -------------------
+   На Beget статику отдаёт nginx, и .htaccess её НЕ закрывает (проверено:
+   data/_backups/reviews-prev.js читался по прямой ссылке). Поэтому копии
+   пишем как .php, начиная файл заголовком с exit: запрос по URL исполняет
+   PHP и отдаёт пустоту. Содержимое — исходный JS после заголовка. */
+define('BACKUP_GUARD', "<?php exit; /* резервная копия: по URL не отдаётся */ ?>\n");
+
+function backup_put($path, $data) {
+  return @file_put_contents($path, BACKUP_GUARD . $data, LOCK_EX) !== false;
+}
+function backup_text($path) {
+  $t = @file_get_contents($path);
+  if ($t === false) { return ''; }
+  $p = strpos($t, "?>\n");
+  return $p === false ? $t : substr($t, $p + 3);
+}
+/* унаследованные .js-копии один раз конвертируем в защищённые .php */
+function backup_migrate($dir, $base) {
+  $old = $dir . '/' . $base . '.js';
+  $new = $dir . '/' . $base . '.php';
+  if (is_file($old)) {
+    if (!is_file($new)) { backup_put($new, (string)@file_get_contents($old)); }
+    @unlink($old);
+  }
+}
+
 /* Ротируемый бэкап ПРЕДЫДУЩЕЙ версии — строго ДО записи новой:
    после rename файл $target уже содержит новый отзыв, и копия
    «предыдущей версии» получалась копией новой. */
 if (!is_dir($backups)) { @mkdir($backups, 0755, true); }
-if (is_file($backups . '/reviews-prev.js')) {
-  @copy($backups . '/reviews-prev.js', $backups . '/reviews-prev-2.js');
+backup_migrate($backups, 'reviews-prev');
+backup_migrate($backups, 'reviews-prev-2');
+if (is_file($backups . '/reviews-prev.php')) {
+  backup_put($backups . '/reviews-prev-2.php', backup_text($backups . '/reviews-prev.php'));
 }
-if (is_file($target)) { @copy($target, $backups . '/reviews-prev.js'); }
+if (is_file($target)) {
+  backup_put($backups . '/reviews-prev.php', (string)@file_get_contents($target));
+}
 
 $tmpPath = $target . '.tmp';
 $written = @file_put_contents($tmpPath, $configScript, LOCK_EX);

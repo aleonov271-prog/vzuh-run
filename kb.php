@@ -94,14 +94,40 @@ function kbfail($code, $http = null) {
   respond(false, $code);
 }
 
+/* --- Резервные копии: .php с «глушилкой» -----------------------------
+   .htaccess на Beget статику не защищает (её отдаёт nginx), поэтому копии
+   пишем как .php с заголовком exit: по прямой ссылке сервер отдаёт пустоту. */
+define('BACKUP_GUARD', "<?php exit; /* резервная копия: по URL не отдаётся */ ?>\n");
+
+function backup_put($path, $data) {
+  return @file_put_contents($path, BACKUP_GUARD . $data, LOCK_EX) !== false;
+}
+function backup_text($path) {
+  $t = @file_get_contents($path);
+  if ($t === false) { return ''; }
+  $p = strpos($t, "?>\n");
+  return $p === false ? $t : substr($t, $p + 3);
+}
+function backup_migrate($dir, $base) {
+  $old = $dir . '/' . $base . '.js';
+  $new = $dir . '/' . $base . '.php';
+  if (is_file($old)) {
+    if (!is_file($new)) { backup_put($new, (string)@file_get_contents($old)); }
+    @unlink($old);
+  }
+}
+
 /* Ротация бэкапов ДО записи: prev → prev-2 → затирается.
    Копировать надо ДО rename: после записи $target уже новая версия,
    и бэкап получался копией новой (то есть бесполезным). */
+if (!is_dir($backups)) { @mkdir($backups, 0755, true); }
+backup_migrate($backups, 'knowledge-prev');
+backup_migrate($backups, 'knowledge-prev-2');
 if (is_file($target)) {
-  if (is_file($backups . '/knowledge-prev.js')) {
-    @copy($backups . '/knowledge-prev.js', $backups . '/knowledge-prev-2.js');
+  if (is_file($backups . '/knowledge-prev.php')) {
+    backup_put($backups . '/knowledge-prev-2.php', backup_text($backups . '/knowledge-prev.php'));
   }
-  @copy($target, $backups . '/knowledge-prev.js');
+  backup_put($backups . '/knowledge-prev.php', (string)@file_get_contents($target));
 }
 
 $tmpPath  = $target . '.tmp';

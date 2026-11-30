@@ -305,6 +305,15 @@ class Client:
         except urllib.error.HTTPError as e:
             return {"http": e.code, "body": e.read().decode("utf-8", "replace")}
 
+    def get_raw(self, path):
+        """Код и тело как есть (для проверки, что .php-бэкапы отдают пустоту)."""
+        req = urllib.request.Request(self.base + path)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
     def poll(self, job, path="/ai-plan/plan.php", tries=300, delay=0.4):
         for _ in range(tries):
             with urllib.request.urlopen(self.base + path + "?job=" + job, timeout=30) as r:
@@ -323,6 +332,24 @@ class Client:
             return st, None
         path = os.path.join(self.docroot, "ai-plan", "out", st["file"])
         return st, read_xlsx(path)
+
+
+def read_backup(path):
+    """Содержимое резервной копии: снимаем «глушилку» <?php exit; ?>."""
+    if not os.path.isfile(path):
+        return ""
+    t = io.open(path, encoding="utf-8", errors="replace").read()
+    p = t.find("?>\n")
+    return t[p + 3:] if p != -1 else t
+
+
+def guarded(client, path):
+    """Файл не должен отдавать содержимое по URL: либо пустое тело (PHP
+    исполнился и вышел), либо 403/404 от сервера."""
+    code, body = client.get_raw(path)
+    if code == 200:
+        return body.strip() == b""
+    return code in (403, 404)
 
 
 def section_func(keep=False):
@@ -351,6 +378,13 @@ def section_func(keep=False):
     for nm in os.listdir(data_dir):
         if nm.startswith("_rate-"):
             os.unlink(os.path.join(data_dir, nm))
+    # наследие прошлых версий: .js-бэкап и .txt-журнал должны мигрировать
+    # в защищённые .php при первой же записи
+    os.makedirs(os.path.join(doc, "data", "_backups"), exist_ok=True)
+    io.open(os.path.join(doc, "data", "_backups", "reviews-prev.js"), "w",
+            encoding="utf-8").write('window.WZ_REVIEWS = {"reviews": []};\n')
+    io.open(os.path.join(data_dir, "model-log.txt"), "w",
+            encoding="utf-8").write("==== 2026-10-01 00:00:00 OUT ====\nстарая запись\n")
     try:
         with Server(doc, 8093):
             c = Client("http://127.0.0.1:8093", doc)
@@ -422,16 +456,136 @@ def section_func(keep=False):
             check("публикация: пустой пароль отвергнут",
                   resp.get("http") == 500 and "password_not_set" in resp.get("body", ""), str(resp)[:200])
             r1 = c.post_form("/reviews.php", {"name": "Тест1", "text": "Первый отзыв для проверки бэкапа"})
-            prev_path = os.path.join(doc, "data", "_backups", "reviews-prev.js")
-            prev = io.open(prev_path, encoding="utf-8").read() if os.path.isfile(prev_path) else ""
+            prev_path = os.path.join(doc, "data", "_backups", "reviews-prev.php")
+            prev = read_backup(prev_path)
             check("бэкап отзывов = версия ДО записи",
                   bool(r1.get("ok")) and "Тест1" not in prev and "reviews" in prev,
                   "ответ: %s | бэкап: %s" % (r1, prev[:120]))
+            check("бэкап отзывов закрыт от URL",
+                  guarded(c, "/data/_backups/reviews-prev.php"), "отдаётся содержимое")
+            check("старый .js-бэкап отзывов мигрировал и удалён",
+                  not os.path.isfile(os.path.join(doc, "data", "_backups", "reviews-prev.js"))
+                  and os.path.isfile(os.path.join(doc, "data", "_backups", "reviews-prev-2.php")))
+            check("журнал .txt мигрировал и удалён",
+                  os.path.isfile(os.path.join(doc, "ai-plan", "data", "model-log.php"))
+                  and not os.path.isfile(os.path.join(doc, "ai-plan", "data", "model-log.txt"))
+                  and "старая запись" in read_backup(os.path.join(doc, "ai-plan", "data", "model-log.php")))
+
+            # публикация с тестовым паролем: бэкап расписания и базы знаний
+            io.open(os.path.join(doc, "secrets.php"), "w", encoding="utf-8", newline="\n").write(
+                "<?php\ndefine('PUBLISH_PASSWORD', 'test-pass');\n"
+                "define('KB_PASSWORD', 'test-pass');\n")
+            ok_pub = c.post_form("/publish.php", {"password": "test-pass",
+                                                  "content": "/* t */\nwindow.WZ_SCHEDULE = {\"days\": []};\n"})
+            check("публикация с верным паролем", bool(ok_pub.get("ok")), str(ok_pub)[:160])
+            sch_backups = [f for f in os.listdir(os.path.join(doc, "data", "_backups"))
+                           if f.startswith("schedule-")] if os.path.isdir(os.path.join(doc, "data", "_backups")) else []
+            check("бэкап расписания создан как .php",
+                  any(f.endswith(".php") for f in sch_backups) and
+                  not any(f.endswith(".js") for f in sch_backups), sch_backups)
+            if any(f.endswith(".php") for f in sch_backups):
+                first = sorted(f for f in sch_backups if f.endswith(".php"))[0]
+                check("бэкап расписания закрыт от URL",
+                      guarded(c, "/data/_backups/" + first), first)
+
+            ok_kb = c.post_form("/kb.php", {"password": "test-pass",
+                                            "content": "window.WZ_KNOWLEDGE = {\"groups\": []};\n"})
+            check("публикация базы знаний с верным паролем", bool(ok_kb.get("ok")), str(ok_kb)[:160])
+            check("бэкап базы знаний закрыт от URL",
+                  guarded(c, "/data/_backups/knowledge-prev.php"))
+
+            # журнал генератора: .php с заглушкой, старый .txt убран
+            log_php = os.path.join(doc, "ai-plan", "data", "model-log.php")
+            check("журнал генератора пишется как .php", os.path.isfile(log_php))
+            check("журнал генератора закрыт от URL", guarded(c, "/ai-plan/data/model-log.php"))
+            check("старого model-log.txt нет",
+                  not os.path.isfile(os.path.join(doc, "ai-plan", "data", "model-log.txt")))
+        ai_probe(tmp)
     finally:
         if keep:
             print("временный каталог:", tmp)
         else:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ai_probe(tmp):
+    """ИИ-режим на заглушке GigaChat: пайплайн после ответа модели не должен
+    падать в fatal. Ловит класс ошибок «алго-ветка выполняется в ИИ-режиме»
+    (реальный случай: DivisionByZeroError в algo_zones при пустом якоре)."""
+    doc = os.path.join(tmp, "site-ai")
+    shutil.copytree(SITE, doc)
+    # secrets.php ОСТАВЛЯЕМ: без ключа plan.php честно отвечает no_key и до
+    # модели не доходит. Ключ уходит только на заглушку — адреса переписаны.
+    plan_path = os.path.join(doc, "ai-plan", "plan.php")
+    src = io.open(plan_path, encoding="utf-8", newline="").read()
+    for a, b in [("https://ngw.devices.sberbank.ru:9443/api/v2/oauth", "http://127.0.0.1:8095/oauth"),
+                 ("https://api.giga.chat/v1/chat/completions", "http://127.0.0.1:8095/chat"),
+                 ("https://api.giga.chat/v1/models", "http://127.0.0.1:8095/models")]:
+        if a not in src:
+            check("ИИ-режим: адреса GigaChat найдены в plan.php", False, a)
+            return
+        src = src.replace(a, b)
+    io.open(plan_path, "w", encoding="utf-8", newline="").write(src)
+
+    stub = os.path.join(tmp, "stub-giga.php")
+    io.open(stub, "w", encoding="utf-8", newline="\n").write(r"""<?php
+header('Content-Type: application/json; charset=utf-8');
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if ($path === '/oauth') {
+  echo json_encode(array('access_token' => 'stub-token', 'expires_at' => time() + 3600)); exit;
+}
+if ($path === '/models') {
+  echo json_encode(array('data' => array(array('id' => 'GigaChat-2')))); exit;
+}
+$meta = array(
+  'race' => array('name' => 'полумарафон', 'distance_km' => 21.1, 'date' => '2027-04-17'),
+  'summary' => 'Сводка от заглушки: база, объём, восстановление.',
+  'zones' => array(array('zone' => 'M', 'pace' => '5:20')),
+  'advice' => array('Совет от заглушки.'),
+);
+echo json_encode(array('choices' => array(array('message' => array(
+  'content' => json_encode($meta, JSON_UNESCAPED_UNICODE))))), JSON_UNESCAPED_UNICODE);
+""")
+
+    data_dir = os.path.join(doc, "ai-plan", "data")
+    for nm in os.listdir(data_dir) if os.path.isdir(data_dir) else []:
+        if nm.startswith("_rate-") or nm == "token-cache.json":
+            os.unlink(os.path.join(data_dir, nm))
+
+    stub_proc = subprocess.Popen([php_bin(), "-S", "127.0.0.1:8095", stub],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        with Server(doc, 8094):
+            time.sleep(0.5)
+            c = Client("http://127.0.0.1:8094", doc)
+            base = algo_payload(distance="21.1", weeks="", km_per_week="37",
+                                days_per_week="4", pref_days="1,3,5,6",
+                                race_date="2027-04-17", target_time="2:00",
+                                experience="gt3", thr_ae_hr="140", thr_ae_pace="5:40",
+                                thr_pano_hr="165", thr_pano_pace="4:50")
+            base["model"] = "lite"
+            results = []
+            for name, rr in [("без недавнего старта", {"km": "", "time": ""}),
+                             ("с недавним стартом", {"km": "21.1", "time": "1:52:30"})]:
+                p = dict(base)
+                p["recent_race"] = rr
+                ack = c.post("/ai-plan/plan.php", p)
+                st = c.poll(ack.get("job", ""), tries=240, delay=0.4) if ack.get("job") else {}
+                results.append((name, st.get("ok"), st.get("error")))
+            log_path = os.path.join(doc, "ai-plan", "data", "model-log.php")
+            log = io.open(log_path, encoding="utf-8", errors="replace").read() if os.path.isfile(log_path) else ""
+            check("ИИ-режим: нет fatal (%s)" % ", ".join("%s:%s" % (r[0], r[2] or "ok") for r in results),
+                  all(r[2] != "fatal" for r in results), results)
+            check("ИИ-режим: нет DivisionByZero в логе", "DivisionByZero" not in log)
+            check("ИИ-режим: модель вызывалась (API 200 в логе)", "API 200" in log)
+            check("ИИ-режим: оба случая дали план или ai_failed",
+                  all(r[1] is True or r[2] == "ai_failed" for r in results), results)
+    finally:
+        stub_proc.terminate()
+        try:
+            stub_proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            stub_proc.kill()
 
 
 def main():

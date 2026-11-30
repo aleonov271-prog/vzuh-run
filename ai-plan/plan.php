@@ -134,7 +134,13 @@ register_shutdown_function(function () {
   @file_put_contents(DIR_DATA . '/plan-status-' . $job . '.json',
     json_encode(array('ok' => false, 'error' => 'fatal'), JSON_UNESCAPED_UNICODE),
     LOCK_EX);
-  @file_put_contents(DIR_DATA . '/model-log.txt',
+  /* журнал — .php с exit-заголовком (в .txt он читался по прямой ссылке);
+     если файла ещё нет, сначала ставим заголовок */
+  $lf = DIR_DATA . '/model-log.php';
+  if (!is_file($lf)) {
+    @file_put_contents($lf, "<?php exit; /* журнал генераций */ ?>\n", LOCK_EX);
+  }
+  @file_put_contents($lf,
     "==== " . date('Y-m-d H:i:s') . " FATAL ====" . PHP_EOL
     . $e['message'] . ' @ ' . basename($e['file']) . ':' . $e['line'] . PHP_EOL,
     FILE_APPEND | LOCK_EX);
@@ -805,11 +811,26 @@ $u = array(
 /* Журнал: последний ответ модели — для разбора проблем с разбором JSON.
    Не содержит ключа; хранится в папке data, наружу не отдаётся. */
 function ai_log($label, $text) {
-  $f = DIR_DATA . '/model-log.txt';
+  /* журнал пишется как .php с exit-заголовком: на Beget статику отдаёт
+     nginx, .htaccess её не закрывает, и model-log.txt читался по прямой
+     ссылке (проверено). Теперь запрос по URL исполняет PHP и отдаёт пусто. */
+  $f = DIR_DATA . '/model-log.php';
+  if (!is_file($f)) {
+    @file_put_contents($f, "<?php exit; /* журнал генераций: по URL не отдаётся */ ?>\n", LOCK_EX);
+    /* один раз переносим историю из старого .txt и убираем его из доступа */
+    $old = DIR_DATA . '/model-log.txt';
+    if (is_file($old)) {
+      $prev = (string)@file_get_contents($old);
+      if ($prev !== '') { @file_put_contents($f, $prev, FILE_APPEND | LOCK_EX); }
+      @unlink($old);
+    }
+  }
   /* FILE_APPEND | LOCK_EX — без чтения-переделки: два параллельных запроса
      (пользователь перетапливает кнопку, пока первый скрипт ещё работает)
      не стирали бы записи друг друга (реально терялись REQ и CONTENT) */
-  if (@filesize($f) > 120000) { @file_put_contents($f, '', LOCK_EX); }
+  if (@filesize($f) > 120000) {
+    @file_put_contents($f, "<?php exit; /* журнал генераций */ ?>\n", LOCK_EX);
+  }
   @file_put_contents($f, "==== " . date('Y-m-d H:i:s') . " " . $label
     . " ====\n" . mcut((string)$text, 40000) . "\n\n", FILE_APPEND | LOCK_EX);
 }
@@ -1415,7 +1436,12 @@ if ($algoNoAnchor) {
     'Сон 7-8 часов; пульс покоя выше нормы — день отдыха вместо бега.',
     'Силовая, ОФП, растяжка и СБУ — отдельно от плана, в дни отдыха.',
   );
-} else {
+} elseif ($algo) {
+  /* Ветка ТОЛЬКО для режима «Алгоритм»: в ИИ-режиме якоря нет ($rrKm=0),
+     и algo_zones() делил на ноль — генерация падала с DivisionByZeroError
+     уже после успешного ответа модели (в лог шло «FATAL», страница писала
+     «Сервер прервал генерацию»). В ИИ-режиме summary/zones/advice берутся
+     из ответа модели — строкой выше (~1376). */
   $algoZonesP = algo_zones($rrKm, $rrTimeS);          /* E/M/T/I/R, сек/км */
   $algoFcS = algo_riegel($rrTimeS, $rrKm, $dist);     /* прогноз на дистанцию цели */
   $algoFcTxt = $algoFcS >= 3600

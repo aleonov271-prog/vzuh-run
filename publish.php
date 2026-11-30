@@ -92,10 +92,27 @@ $backups = __DIR__ . '/data/_backups';
 if (!is_dir(dirname($target)))   { respond(false, 'no_data_dir'); }
 if (!is_dir($backups))           { @mkdir($backups, 0755, true); }
 
+/* --- Резервные копии: .php с «глушилкой» -----------------------------
+   На Beget статику отдаёт nginx, .htaccess её не закрывает — поэтому копия
+   пишется как .php с заголовком exit: по прямой ссылке сервер отдаёт
+   пустоту, а содержимое (JS) идёт после заголовка. */
+define('BACKUP_GUARD', "<?php exit; /* резервная копия: по URL не отдаётся */ ?>\n");
+
+function backup_put($path, $data) {
+  return @file_put_contents($path, BACKUP_GUARD . $data, LOCK_EX) !== false;
+}
+
+/* старые .js-копии расписания один раз переносим в защищённые .php */
+foreach ((array)glob($backups . '/schedule-*.js') as $oldF) {
+  $newF = substr($oldF, 0, -3) . '.php';
+  if (!is_file($newF)) { backup_put($newF, (string)@file_get_contents($oldF)); }
+  @unlink($oldF);
+}
+
 /* Резервная копия прежней версии */
-$backupPath = $backups . '/schedule-' . date('Ymd-His') . '.js';
+$backupPath = $backups . '/schedule-' . date('Ymd-His') . '.php';
 if (is_file($target)) {
-  @copy($target, $backupPath);
+  backup_put($backupPath, (string)@file_get_contents($target));
 }
 
 /* Запись */
